@@ -61,3 +61,62 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -O2 -ffp-contract=off "$RUNNER_TEMP/check.cpp" -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
+      - name: Bound distance rounding and verify oblique collisions
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/bounds.cpp" <<'CPP'
+          #include <algorithm>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <random>
+          using namespace std;
+
+          // Given coordinate samples, do roundoff intervals contain the signed
+          // distance? If the interval overlaps the boundary, go to original inputs.
+          double signTest(double x,double y,double u,double v,double r){
+            return hypot(u-x,v-y)-r;
+          }
+          int main(){
+            mt19937_64 g(7291);
+            auto draw=[&](double a,double b){return a+(b-a)*(g()>>11)*0x1p-53;};
+            int first=0,review=0,bad=0;double error=0,drift=0;
+            for(int i=0;i<50000;++i){
+              double ax=draw(-1600,1600),ay=draw(-800,800),r=draw(10,50);
+              double a=draw(-3.142,3.142),d=r+(i%2?draw(-.05,.05):draw(-.0001,.0001));
+              double bx=ax+cos(a)*d,by=ay+sin(a)*d;
+              double ref=signTest(ax,ay,bx,by,r),fast=signTest(float(ax),float(ay),float(bx),float(by),float(r));
+              // Each subtraction is in binary64 after independent casts.
+              double radius=hypot(ax-float(ax),ay-float(ay))+hypot(bx-float(bx),by-float(by))+abs(r-float(r))+1e-10;
+              error=max(error,abs(ref-fast)); assert(abs(ref-fast)<=radius);
+              bool useWide=abs(fast)<=radius;
+              review+=useWide;first+=((ref<0)!=(fast<0));
+              bad+=((ref<0)!=((useWide?ref:fast)<0));
+              assert(ref==signTest(-ax,ay,-bx,by,r));
+              assert(ref==signTest(bx,by,ax,ay,r));
+              // 2D frictionless oblique contact: normal restitution and unchanged
+              // tangential speed. Verify on inverse masses, with both orientations.
+              double ux=draw(-13,13),uy=draw(-13,13),vx=draw(-13,13),vy=draw(-13,13);
+              double nx=cos(a),ny=sin(a),p=draw(.1,4),q=draw(.1,4),e=draw(0,1);
+              double approach=(ux-vx)*nx+(uy-vy)*ny;
+              double impulse=max(0.,(1+e)*approach/(p+q));
+              double x=ux-nx*p*impulse,y=uy-ny*p*impulse;
+              double z=vx+nx*q*impulse,t=vy+ny*q*impulse;
+              double normal=(x-z)*nx+(y-t)*ny;
+              assert(abs(normal-(approach<=0?approach:-e*approach))<1e-10);
+              assert(abs(ny*(x-ux)-nx*(y-uy))<1e-10);
+              assert(abs(ny*(z-vx)-nx*(t-vy))<1e-10);
+              double mom=hypot((x-ux)/p+(z-vx)/q,(y-uy)/p+(t-vy)/q);
+              drift=max(drift,mom);assert(mom<1e-10);
+              double loss=(ux*ux+uy*uy-x*x-y*y)/p+(vx*vx+vy*vy-z*z-t*t)/q;
+              assert(abs(loss-(1-e*e)*pow(max(0.,approach),2)/(p+q))<1e-9);
+            }
+            assert(first>0 && review<50000 && bad==0);
+            printf("checks=50000 naive=%d wide=%d remaining=%d worst=%.10g drift=%.10g\n",first,review,bad,error,drift);
+          }
+          CPP
+          "$CXX" -std=c++17 -Werror -Wall -Wextra -O2 -ffp-contract=off "$RUNNER_TEMP/bounds.cpp" -o "$RUNNER_TEMP/bounds"
+          "$RUNNER_TEMP/bounds"
