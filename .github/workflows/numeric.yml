@@ -120,3 +120,64 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Werror -Wall -Wextra -O2 -ffp-contract=off "$RUNNER_TEMP/bounds.cpp" -o "$RUNNER_TEMP/bounds"
           "$RUNNER_TEMP/bounds"
+      - name: Verify stable grouped reductions under translation and permutation
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/reduce.cpp" <<'CPP'
+          #include <algorithm>
+          #include <array>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdio>
+          #include <random>
+          #include <numeric>
+
+          using block = std::array<float, 16>;
+
+          template<class T>
+          T partition(const block& v, int first, int stride, T origin) {
+              T s = 0;
+              for (int j=first; j<int(v.size()); j+=stride)
+                  s += std::exp(T(v[j])-origin);
+              return std::log(s);
+          }
+
+          int main() {
+              std::mt19937 rng(2526);
+              int ambiguous=0, wrong=0, guarded=0, outside=0;
+              double max_err=0;
+              for(int i=0;i<40000;++i) {
+                  block z;
+                  float base=int(rng()%2049)-1024;
+                  for(auto &v:z) v=base+(int(rng()%1601)-800)/128.f;
+                  if(i%4==0)
+                      for(int j=1;j<16;j+=2)
+                          z[j]=z[j-1]+(int(rng()%3)-1)/65536.f;
+                  float top=*std::max_element(z.begin(),z.end());
+                  auto a=partition(z,0,2,top), b=partition(z,1,2,top);
+                  auto x=partition(z,0,2,double(top)), y=partition(z,1,2,double(top));
+                  auto d=partition(z,0,1,double(top));
+                  auto p=std::exp(x-d), q=std::exp(y-d);
+                  assert(std::isfinite(a) && std::isfinite(b));
+                  assert(std::abs(p+q-1.)<1e-12);
+                  assert(std::abs(std::log(p/q)-(x-y))<1e-12);
+                  max_err=std::max(max_err,std::abs((x-y)-(a-b)));
+                  const double u=(top+a)-(top+b);
+                  if((u>0)!=(x>y)) ++wrong;
+                  if(std::abs(a-b)<=4e-6f)++ambiguous;
+                  else if((a>b)!=(x>y))++outside;
+                  double result=std::abs(a-b)<=4e-6f ? x-y : double(a-b);
+                  if((result>0)!=(x>y))++guarded;
+                  std::reverse(z.begin(),z.end());
+                  auto e=partition(z,0,2,double(top));
+                  assert(std::abs(e-y)<1e-12);
+              }
+              assert(max_err<4e-6 && guarded==0 && outside==0);
+              std::printf("reduction trials=40000 naive=%d review=%d outside=%d guarded=%d max=%.8g\n",
+                          wrong,ambiguous,outside,guarded,max_err);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/reduce.cpp" -o "$RUNNER_TEMP/reduce"
+          "$RUNNER_TEMP/reduce"
