@@ -1,0 +1,63 @@
+name: Numeric regression tests
+on:
+  push:
+    paths: ['.github/workflows/numeric.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        compiler: [g++, clang++]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Compare free flight, acceleration, collisions and mirrored coordinates
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/check.cpp" <<'CPP'
+          #include <cassert>
+          #include <cmath>
+          #include <cstdio>
+          #include <cstdint>
+          #include <random>
+          #include <algorithm>
+          using namespace std;
+          double step(double x, double v, double a, double d, int n){
+            for(int i=0;i<n;++i){v+=a; x+=v; v*=d;}
+            return x;
+          }
+          int main(){
+            mt19937_64 rng(719931);
+            auto draw=[&](double lo,double hi){return lo+(hi-lo)*double(rng()>>11)*0x1p-53;};
+            double worst=0, momentum=0;
+            int fp=0;
+            for(int j=0; j<20000; ++j){
+              int t=rng()%120+1;
+              double d=j%7?draw(.85,.9999):1, x=draw(-1000,1000), v=draw(-12,12), a=draw(-.24,.24);
+              double D=d==1?t:-expm1(t*log(d))/(1-d);
+              double A=d==1?t*(t+1)/2.:(t-d*D)/(1-d);
+              double p=step(x,v,a,d,t), q=x+v*D+a*A;
+              worst=max(worst,abs(p-q));
+              assert(abs(p-q)<1e-7 && p==-step(-x,-v,-a,d,t));
+              double w=draw(-10,10),m=draw(.15,3),n=draw(.15,3),e=draw(0,1);
+              double impulse=(1+e)*(v-w)/(1/m+1/n);
+              double u=v-impulse/m,b=w+impulse/n;
+              momentum=max(momentum,abs(m*(v-u)+n*(w-b)));
+              assert(abs(u-b+e*(v-w))<1e-10 && momentum<1e-10);
+              double r=draw(19,36),h=draw(-3e-5,3e-5),phi=draw(-3.14,3.14);
+              double X=x+(r+h)*cos(phi),Y=(r+h)*sin(phi);
+              bool eligible=hypot(X-x,Y)<r;
+              bool rounded=hypot(float(X)-float(x),float(Y))<float(r);
+              if(eligible!=rounded)fp++;
+              assert(eligible==(hypot(x-X,-Y)<r));
+            }
+            printf("cases=20000 max_flight_error=%.10g max_momentum_error=%.10g float_boundary_disagreements=%d\n",worst,momentum,fp);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -O2 -ffp-contract=off "$RUNNER_TEMP/check.cpp" -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
