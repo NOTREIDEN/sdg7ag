@@ -330,3 +330,122 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/hull.cpp" -o "$RUNNER_TEMP/hull"
           "$RUNNER_TEMP/hull"
+      - name: Cross-check positive ray intersections and clipping with independent references
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/roots.cpp" <<'CPP'
+          #include <algorithm>
+          #include <array>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdio>
+          #include <random>
+          #include <vector>
+          struct Pt {
+            double x,y;
+            Pt operator+(Pt b)const{return {x+b.x,y+b.y};}
+            Pt operator-(Pt b)const{return {x-b.x,y-b.y};}
+            Pt operator*(double v)const{return {x*v,y*v};}
+            double dot(Pt b)const{return x*b.x+y*b.y;}
+            double cross(Pt b)const{return x*b.y-y*b.x;}
+            double norm()const{return std::hypot(x,y);}
+          };
+          const double pi=std::acos(-1.);
+          Pt angle(double a){return {std::cos(a),std::sin(a)};}
+          // Positive radial intersections of the circle centered at m, radius h.
+          std::vector<double> roots(Pt m,double h,Pt axis) {
+            const double a=m.dot(axis),b=m.cross(axis);
+            if(std::abs(b)>h)return {};
+            const double c=std::sqrt((h-std::abs(b))*(h+std::abs(b)));
+            const double big=a+std::copysign(c,a);
+            if(big==0)return {};
+            const double d=m.norm();
+            const double small=(d-h)*(d+h)/big;
+            std::vector<double> z;
+            if(big>0)z.push_back(big);
+            if(small>0&&c>0)z.push_back(small);
+            std::sort(z.begin(),z.end());
+            return z;
+          }
+          // Independent check by ordinary Cartesian quadratic in extended precision.
+          std::vector<double> reference(Pt m,double h,Pt u) {
+            const long double x=m.x,y=m.y,r=h,a=u.x,b=u.y;
+            const long double A=a*a+b*b,B=a*x+b*y,C=x*x+y*y-r*r,D=B*B-A*C;
+            std::vector<double> z;
+            if(D<0)return z;
+            for(int s:{-1,1}){
+              if(D==0&&s>0)continue;
+              const long double t=(B+s*std::sqrt(D))/A;
+              if(t>0)z.push_back((double)t);
+            }
+            return z;
+          }
+          // A segment through a convex octagon. First intersect half-spaces.
+          bool clip(Pt x,Pt v,double r,double lo,double hi){
+            const double m=r*std::cos(pi/8);
+            for(int i=0;i<8;i++){
+              Pt n=angle((i+.5)*pi/4);
+              const double b=n.dot(v),a=m-n.dot(x);
+              if(b==0){if(a<0)return false;}
+              else if(b>0)hi=std::min(hi,a/b);
+              else lo=std::max(lo,a/b);
+              if(lo>hi)return false;
+            }
+            return true;
+          }
+          // Independent edge crossing and endpoint containment.
+          bool check(Pt x,Pt v,double r,double lo,double hi){
+            Pt t=x+v*lo,z=x+v*hi;
+            bool a=true,b=true;
+            for(int i=0;i<8;i++){
+              const Pt p=angle(i*pi/4)*r,q=angle((i+1)*pi/4)*r,w=q-p;
+              a&=w.cross(t-p)>=0;
+              b&=w.cross(z-p)>=0;
+              const double u=w.cross(t-p)*w.cross(z-p);
+              if(u<=0&&v.cross(p-t)*v.cross(q-t)<=0)return true;
+            }
+            return a||b;
+          }
+          int main(){
+            const Pt e={1,0};
+            assert(roots({2,1},1,e)==std::vector<double>{2});
+            assert(roots({0,1},1,e).empty());
+            assert(roots({-3,0},1,e).empty());
+            assert(roots({0,0},1,e)==std::vector<double>{1});
+            assert(roots({1,0},1,e)==std::vector<double>{2});
+            assert((roots({2,0},1,e)==std::vector<double>{1,3}));
+            assert(clip({0,0},e,1,0,.1));
+            assert(!clip({3,2},e,1,0,10));
+            std::mt19937_64 gen(671588);
+            auto sample=[&](){return std::ldexp((double)(gen()>>11),-53);};
+            unsigned counts[3]={0},hits=0;
+            double worst=0;
+            for(unsigned i=0;i<60000;i++){
+              Pt m=angle(sample()*2*pi)*(sample()*50),u=angle(sample()*2*pi);
+              const double r=.01+35*sample();
+              auto y=roots(m,r,u),test=reference(m,r,u);
+              assert(test.size()==y.size()&&y.size()<=2);
+              counts[y.size()]++;
+              for(size_t j=0;j<y.size();j++){
+                worst=std::max(worst,std::abs(test[j]-y[j]));
+                Pt normal=(u*y[j]-m)*(1/r);
+                assert(std::abs(normal.norm()-1)<1e-10);
+                Pt q=m+normal*r;
+                assert(std::abs(q.cross(u))<1e-11&&q.dot(u)>0);
+              }
+              const double h=.001+15*sample(),a=sample()*8,b=a+sample()*30;
+              bool ok=clip(m,u,h,a,b);
+              assert(ok==check(m,u,h,a,b));
+              assert(ok==clip({m.y,-m.x},{u.y,-u.x},h,a,b));
+              assert(ok==clip(m*3.,u,h*3.,a*3.,b*3.));
+              if(ok)hits++;
+            }
+            assert(worst<1e-10&&hits>2000);
+            assert(counts[0]>15000&&counts[1]>10000&&counts[2]>1000);
+            std::printf("intersections %u %u %u segments %u max_abs %.4g\n",counts[0],counts[1],counts[2],hits,worst);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/roots.cpp" -o "$RUNNER_TEMP/roots"
+          "$RUNNER_TEMP/roots"
