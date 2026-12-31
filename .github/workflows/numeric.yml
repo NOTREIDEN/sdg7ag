@@ -531,3 +531,102 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/damped.cpp" -o "$RUNNER_TEMP/damped"
           "$RUNNER_TEMP/damped"
+      - name: Compare triple contact order with a second formulation and conserved quantities
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/projection.cpp" <<'CPP'
+          #include <algorithm>
+          #include <array>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <random>
+          #include <utility>
+          
+          template<class R> struct Disk {R x,y,u,v,r,inv,e;};
+          template<class R> using Group=std::array<Disk<R>,3>;
+          template<class R> std::array<R,5> totals(const Group<R>& a){
+            std::array<R,5> z{};
+            for(const auto &d:a){
+              z[0]+=d.x/d.inv; z[1]+=d.y/d.inv;
+              z[2]+=d.u/d.inv; z[3]+=d.v/d.inv;
+              z[4]+=(d.u*d.u+d.v*d.v)/(2*d.inv);
+            }
+            return z;
+          }
+          // Normalized projection and impulse, checked against a second formulation
+          // that works in the unnormalized basis with extended precision.
+          bool reduce(Disk<double>& a,Disk<double>& b){
+            const double dx=a.x-b.x,dy=a.y-b.y;
+            const double r=std::sqrt(dx*dx+dy*dy),h=a.r+b.r;
+            if(!(r>0 && r<h)) return false;
+            const double nx=dx/r,ny=dy/r,f=a.inv/(a.inv+b.inv);
+            double dif=h-r;
+            a.x+=nx*f*dif;a.y+=ny*f*dif;b.x-=nx*(1-f)*dif;b.y-=ny*(1-f)*dif;
+            double d=nx*(a.u-b.u)+ny*(a.v-b.v);
+            double v=-std::min(0.,d)*(1+a.e*b.e);
+            a.u+=nx*f*v;a.v+=ny*f*v;b.u-=nx*(1-f)*v;b.v-=ny*(1-f)*v;
+            return true;
+          }
+          void reference(Disk<long double>& a,Disk<long double>& b){
+            long double x=a.x-b.x,y=a.y-b.y,h=a.r+b.r,r2=x*x+y*y;
+            if(r2>=h*h||r2<=0)return;
+            long double w=a.inv+b.inv;
+            long double alpha=(h/std::hypot(x,y)-1)/w;
+            long double beta=-(1+a.e*b.e)*std::min(0.L,x*(a.u-b.u)+y*(a.v-b.v))/(w*r2);
+            a.x+=x*a.inv*alpha;a.y+=y*a.inv*alpha;
+            b.x-=x*b.inv*alpha;b.y-=y*b.inv*alpha;
+            a.u+=x*a.inv*beta;a.v+=y*a.inv*beta;
+            b.u-=x*b.inv*beta;b.v-=y*b.inv*beta;
+          }
+          template<class A,class B> double err(const Disk<A>& a,const Disk<B>& b){
+            return std::max({std::abs(double(a.x-b.x)),std::abs(double(a.y-b.y)),
+                             std::abs(double(a.u-b.u)),std::abs(double(a.v-b.v))});
+          }
+          int main(){
+            using Pair=std::pair<int,int>;
+            const std::array<Pair,3> seq={Pair{0,1},Pair{0,2},Pair{1,2}};
+            std::mt19937 g(72637819);
+            auto uniform=[&](){return double(g())/4294967296.;};
+            double worst=0,balanced=0,largest=0;
+            int delta=0,multiple=0,approach=0;
+            for(int k=0;k<40000;k++){
+              Group<double> a{};
+              Group<long double> b{};
+              for(int i=0;i<3;i++){
+                double x=1.4*(i-1)+.4*(uniform()-.5),y=3.0*uniform()-1.5;
+                double u=4*uniform()-2,v=4*uniform()-2,r=.7+.5*uniform();
+                double w=.1+2*uniform(),e=uniform();
+                a[i]={x,y,u,v,r,w,e};b[i]={x,y,u,v,r,w,e};
+              }
+              Group<double> reverse=a,mirror=a;
+              for(auto &p:mirror){p.x=-p.x;p.u=-p.u;}
+              auto before=totals(a);
+              int count=0;
+              for(auto [i,j]:seq){
+                count+=reduce(a[i],a[j]);reference(b[i],b[j]);
+                reduce(mirror[j],mirror[i]);
+              }
+              for(auto it=seq.rbegin();it!=seq.rend();++it)reduce(reverse[it->first],reverse[it->second]);
+              auto after=totals(a);double gap=0;
+              for(int i=0;i<3;i++){
+                mirror[i].x=-mirror[i].x;mirror[i].u=-mirror[i].u;
+                worst=std::max({worst,err(a[i],b[i]),err(a[i],mirror[i])});
+                gap=std::max(gap,err(a[i],reverse[i]));
+              }
+              for(int i=0;i<4;i++)balanced=std::max(balanced,std::abs(before[i]-after[i]));
+              assert(after[4]<=before[4]+1e-11);
+              approach+=after[4]<before[4]-1e-11;
+              multiple+=count>1;delta+=gap>1e-8;largest=std::max(largest,gap);
+            }
+            assert(worst<1e-9 && balanced<1e-10);
+            assert(multiple>1000 && delta>1000 && approach>1000);
+            std::printf("projection triple n 40000 multi %d ordering %d approach %d max_abs %.4g balance %.4g reverse %.5g\n",
+                        multiple,delta,approach,worst,balanced,largest);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/projection.cpp" -o "$RUNNER_TEMP/projection"
+          "$RUNNER_TEMP/projection"
