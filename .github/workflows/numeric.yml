@@ -454,3 +454,80 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/roots.cpp" -o "$RUNNER_TEMP/roots"
           "$RUNNER_TEMP/roots"
+      - name: Verify skipped timesteps at damped boundaries against extended precision
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/damped.cpp" <<'CPP'
+          #include <algorithm>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <random>
+          struct Result { int impacts; double x,v; };
+          double series(double d,int n) {
+            return d==1.?n:-std::expm1(n*std::log(d))/(1.-d);
+          }
+          // The first integer step whose displacement exceeds a distance. At
+          // equality the boundary has not yet been penetrated.
+          int after(double d,double z,int limit) {
+            if(z>=series(d,limit))return limit+1;
+            int k=d==1.?int(z)+1:1+int(std::log1p(-z*(1-d))/std::log(d));
+            k=std::clamp(k,1,limit);
+            while(k<=limit&&series(d,k)<=z)++k;
+            while(k>1&&series(d,k-1)>z)--k;
+            return k;
+          }
+          Result advance(double x,double v,double h,double e,double d,int n) {
+            int hits=0;
+            while(n&&v!=0.) {
+              const double edge=std::copysign(h,v);
+              const int k=after(d,(edge-x)/v,n);
+              if(k>n)return {hits,x+v*series(d,n),v*std::pow(d,n)};
+              x=edge;v*=-e*std::pow(d,k);
+              n-=k;++hits;
+            }
+            return {hits,x,v};
+          }
+          Result reference(long double x,long double v,long double h,long double e,long double d,int n) {
+            int hits=0;
+            while(n--){
+              x+=v;v*=d;
+              if(std::fabs(x)>h){x=std::copysign(h,x);v*=-e;++hits;}
+            }
+            return {hits,double(x),double(v)};
+          }
+          int main() {
+            std::mt19937 r(89731);
+            const auto u=[&](){return double(r())/4294967296.;};
+            assert(after(1.,5.,10)==6&&after(1.,0.,1)==1);
+            assert(after(.5,2.,500)==501&&after(.5,1.5,8)==3);
+            int counts[3]={};double worst=0;
+            for(int i=0;i<50000;++i){
+              const double h=5.+200.*u();
+              const double e=i%61?.15+.85*u():0.;
+              const double d=i%11?.963+.037*u():1.;
+              const double x=(u()*2.-1.)*h;
+              const double v=i%83?(u()*2.-1.)*12.:0.;
+              const int n=int(u()*300);
+              const int a=int(u()*(n+1));
+              auto p=advance(x,v,h,e,d,n);
+              auto q=reference(x,v,h,e,d,n);
+              auto first=advance(x,v,h,e,d,a);
+              auto last=advance(first.x,first.v,h,e,d,n-a);
+              auto rev=advance(-x,-v,h,e,d,n);
+              assert(p.impacts==q.impacts&&p.impacts==first.impacts+last.impacts&&p.impacts==rev.impacts);
+              assert(std::abs(p.x)<=h+1e-10&&std::abs(p.v)<=std::abs(v)+1e-10);
+              worst=std::max({worst,std::abs(p.x-q.x),std::abs(p.x-last.x),std::abs(p.x+rev.x),
+                              std::abs(p.v-q.v),std::abs(p.v-last.v),std::abs(p.v+rev.v)});
+              ++counts[std::min(p.impacts,2)];
+            }
+            assert(worst<1e-9);
+            assert(counts[0]==11584&&counts[1]==22339&&counts[2]==16077);
+            std::printf("damped bounds %d %d %d max_abs %.4g\n",counts[0],counts[1],counts[2],worst);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/damped.cpp" -o "$RUNNER_TEMP/damped"
+          "$RUNNER_TEMP/damped"
