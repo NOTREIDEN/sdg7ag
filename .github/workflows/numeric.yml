@@ -250,3 +250,83 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/sums.cpp" -o "$RUNNER_TEMP/sums"
           "$RUNNER_TEMP/sums"
+      - name: Verify the reachable hull of finite planar increments
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/hull.cpp" <<'CPP'
+          #include <algorithm>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdio>
+          #include <random>
+
+          struct P { double x,y; };
+          double norm(P v){ return std::hypot(v.x,v.y); }
+          P sub(P u,P v){ return {u.x-v.x,u.y-v.y}; }
+          P add(P u,P v){ return {u.x+v.x,u.y+v.y}; }
+          P scale(P u,double k){ return {k*u.x,k*u.y}; }
+          double dot(P u,P v){ return u.x*v.x+u.y*v.y; }
+          constexpr double q=0.70710678118654752440;
+          constexpr P dirs[]={{1,0},{q,q},{0,1},{-q,q},{-1,0},{-q,-q},{0,-1},{q,-q},{0,0}};
+
+          // Independent distance checks for a finite alphabet of planar shifts.
+          double hull(P v,double total){
+              double x=std::abs(v.x), y=std::abs(v.y);
+              if(x<y) std::swap(x,y);
+              if(total==0) return norm(v);
+              if((x-total)*q+y*(1-q)<=0) return 0;
+              P d={x-total,y},e={q-1,q};
+              return norm(sub(d,scale(e,std::clamp(dot(d,e)/dot(e,e),0.,total))));
+          }
+          double edges(P v,double total){
+              bool inside=total>0;
+              double answer=norm(v);
+              for(int j=0;j<8;++j){
+                  P d=sub(v,scale(dirs[j],total));
+                  P e=sub(dirs[(j+1)%8],dirs[j]);
+                  if(e.x*d.y-e.y*d.x<0) inside=false;
+                  answer=std::min(answer,norm(sub(d,scale(e,std::clamp(dot(d,e)/dot(e,e),0.,total)))));
+              }
+              return inside ? 0 : answer;
+          }
+          int main(){
+              std::mt19937_64 rng(881136);
+              auto rand01=[&](){return double(rng()>>11)*0x1p-53;};
+              double error=0,bound=0;int refined=0,support=0;
+              for(int i=0;i<50000;++i){
+                  int n=1+int(rng()%48);
+                  const double a=rand01(), d=.75+.25*rand01();
+                  double sum=0, s=0;P start={rand01(),-rand01()}, vel={rand01(),rand01()};
+                  P p=start,w=vel;
+                  for(int t=0;t<n;++t){
+                      P u=dirs[rng()%9];
+                      w=add(w,scale(u,a));
+                      p=add(p,w);
+                      w=scale(w,d);
+                      s=1+s*d;
+                      sum+=a*s;
+                  }
+                  P origin=add(start,scale(vel,s));
+                  bound=std::max(bound,hull(sub(p,origin),sum));
+                  const P tgt={(rand01()-.5)*sum*2.2,(rand01()-.5)*sum*2.2};
+                  const double h=hull(tgt,sum),b=std::max(0.,norm(tgt)-sum);
+                  error=std::max({error,std::abs(h-edges(tgt,sum)),std::abs(h-hull({-tgt.y,tgt.x},sum))});
+                  assert(b<=h+1e-9);
+                  const double r=sum*.05;
+                  if(b<=r&&h>r+1e-9)++refined;
+                  // All vertices are achieved by constant input. Mixed inputs stay inside.
+                  int j=int(rng()%8);
+                  P s0=start,u=vel;
+                  for(int t=0;t<n;++t){u=add(u,scale(dirs[j],a));s0=add(s0,u);u=scale(u,d);}
+                  if(norm(sub(sub(s0,origin),scale(dirs[j],sum)))<1e-9)++support;
+              }
+              assert(hull({3,4},0)==5);
+              assert(error<1e-9&&bound<1e-9&&support==50000&&refined>0);
+              std::printf("hull trials=50000 vertices=%d tighter=%d discrepancy=%.9g excess=%.9g\n",
+                          support,refined,error,bound);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/hull.cpp" -o "$RUNNER_TEMP/hull"
+          "$RUNNER_TEMP/hull"
