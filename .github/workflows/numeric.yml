@@ -423,7 +423,12 @@ jobs:
             unsigned counts[3]={0},hits=0;
             double worst=0;
             for(unsigned i=0;i<60000;i++){
-              Pt m=angle(sample()*2*pi)*(sample()*50),u=angle(sample()*2*pi);
+              // Consume exactly one variate per statement. Evaluation order of
+              // the two operands of the multiplication otherwise differs by toolchain.
+              const double magnitude=sample()*50;
+              const double orientation=sample()*2*pi;
+              const Pt m=angle(orientation)*magnitude;
+              const Pt u=angle(sample()*2*pi);
               const double r=.01+35*sample();
               auto y=roots(m,r,u),test=reference(m,r,u);
               assert(test.size()==y.size()&&y.size()<=2);
@@ -442,8 +447,8 @@ jobs:
               assert(ok==clip(m*3.,u,h*3.,a*3.,b*3.));
               if(ok)hits++;
             }
-            assert(worst<1e-10&&hits>2000);
-            assert(counts[0]>15000&&counts[1]>10000&&counts[2]>1000);
+            assert(worst<1e-10&&hits==9625);
+            assert(counts[0]==32653&&counts[1]==20831&&counts[2]==6516);
             std::printf("intersections %u %u %u segments %u max_abs %.4g\n",counts[0],counts[1],counts[2],hits,worst);
           }
           CPP
