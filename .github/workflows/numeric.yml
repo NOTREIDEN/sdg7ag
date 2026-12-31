@@ -181,3 +181,72 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/reduce.cpp" -o "$RUNNER_TEMP/reduce"
           "$RUNNER_TEMP/reduce"
+      - name: Verify conservative bounds after a sequence of small displacements
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/sums.cpp" <<'CPP'
+          #include <cassert>
+          #include <cmath>
+          #include <algorithm>
+          #include <random>
+          #include <cstdio>
+          #include <limits>
+          struct Position {
+              double oracle;
+              float absolute, local;
+              double anchor, error;
+              explicit Position(double v) : oracle(v), absolute(v), local(0),
+                  anchor(v), error(std::abs(v-double(absolute))) {}
+              void move(float d) {
+                  oracle+=double(d);
+                  absolute+=d;
+                  local+=d;
+                  // Propagate an enclosure for an accumulated sum of given shifts.
+                  // Only the shifts supplied here are held exact.
+                  error+=std::abs(double(absolute))*std::numeric_limits<float>::epsilon()+1.e-12;
+                  assert(std::abs(oracle-absolute)<=error);
+              }
+              double centered()const {return anchor+double(local);}
+          };
+          int main(){
+              std::mt19937_64 random(2387318);
+              auto real=[&](double lo,double hi){return lo+(hi-lo)*(random()>>11)*0x1p-53;};
+              int wrong=0,centered=0,review=0,uncovered=0;
+              double large=0,small=0;
+              for(int trial=0;trial<60000;trial++){
+                  double ox=real(-2048,2048),oy=real(-2048,2048),phi=real(0,6.28);
+                  double r=real(1,56),eps=trial%2?real(-1.,1.):real(-0.00025,0.00025);
+                  int count=2+random()%18;
+                  float dx[20],dy[20],ux[20],uy[20];
+                  double x=ox+(r+eps)*std::cos(phi),y=oy+(r+eps)*std::sin(phi);
+                  for(int i=0;i<count;i++){
+                      dx[i]=real(-2,2);dy[i]=real(-2,2);
+                      ux[i]=real(-2,2);uy[i]=real(-2,2);
+                      x+=double(dx[i])-ux[i];y+=double(dy[i])-uy[i];
+                  }
+                  Position a(ox),b(oy),c(x),d(y);
+                  for(int i=0;i<count;i++){
+                      a.move(dx[i]);b.move(dy[i]);c.move(ux[i]);d.move(uy[i]);
+                  }
+                  const auto gap=[&](double x1,double y1,double x2,double y2){
+                      return std::hypot(x2-x1,y2-y1)-r;
+                  };
+                  double truth=gap(a.oracle,b.oracle,c.oracle,d.oracle);
+                  double fast=gap(a.absolute,b.absolute,c.absolute,d.absolute);
+                  double rec=gap(a.centered(),b.centered(),c.centered(),d.centered());
+                  double bound=std::hypot(a.error+c.error,b.error+d.error)+1e-11;
+                  bool inverse=(truth<0)!=(fast<0);
+                  wrong+=inverse;centered+=((truth<0)!=(rec<0));
+                  large=std::max(large,std::abs(truth-fast));small=std::max(small,std::abs(truth-rec));
+                  assert(std::abs(truth-fast)<=bound);
+                  if(std::abs(fast)<=bound)++review;else uncovered+=inverse;
+              }
+              assert(!uncovered && wrong>0 && 10*centered<wrong && small<large*.1);
+              std::printf("paths=60000 absolute=%d centered=%d review=%d uncovered=%d large=%.9g small=%.9g\n",
+                          wrong,centered,review,uncovered,large,small);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/sums.cpp" -o "$RUNNER_TEMP/sums"
+          "$RUNNER_TEMP/sums"
