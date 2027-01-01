@@ -630,3 +630,110 @@ jobs:
           CPP
           "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/projection.cpp" -o "$RUNNER_TEMP/projection"
           "$RUNNER_TEMP/projection"
+      - name: Verify switching recurrence bounds by exhaustive enumeration
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/support.cpp" <<'CPP'
+          #include <algorithm>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <random>
+          #include <vector>
+
+          // Exact support for one coordinate of a damped, switching recurrence.
+          // The maximum additive input in each mode has already been projected
+          // onto a fixed axis. The initial coordinate is zero, velocity is signed.
+          // Without contacts, x' = x+v+a and v' = d*(v+a). Coefficients d >= 0.
+          struct Mode { double a,d; };
+          struct Line { double slope,bias; };
+          double at(const Line& l,double v) { return l.slope*v+l.bias; }
+          using Set=std::vector<Line>;
+          Set step(const Set& src,Mode a,Mode b) {
+              Set temp,env;
+              for(const auto& j:src)for(auto h:{a,b}){
+                  const double s=1+h.d*j.slope;
+                  temp.push_back({s,j.bias+s*h.a});
+              }
+              std::sort(temp.begin(),temp.end(),[](Line l,Line r){
+                  return l.slope!=r.slope?l.slope<r.slope:l.bias>r.bias;
+              });
+              for(const auto& v:temp){
+                  if(!env.empty()&&env.back().slope==v.slope)continue;
+                  while(env.size()>=2){
+                      const auto p=env[env.size()-2],q=env.back();
+                      if((p.bias-q.bias)*(v.slope-q.slope)<(q.bias-v.bias)*(q.slope-p.slope))break;
+                      env.pop_back();
+                  }
+                  env.push_back(v);
+              }
+              return env;
+          }
+          double support(const Set& env,double v){
+              std::size_t lo=0,hi=env.size()-1;
+              while(lo<hi){
+                  auto mid=(lo+hi)/2;
+                  if(at(env[mid],v)<=at(env[mid+1],v))lo=mid+1;
+                  else hi=mid;
+              }
+              return at(env[lo],v);
+          }
+          // Directly enumerate all paths without constructing any lines.
+          long double brute(int n,long double v,Mode a,Mode b){
+              if(!n)return 0;
+              auto one=[&](Mode h){
+                  auto w=v+h.a;
+                  return w+brute(n-1,w*h.d,a,b);
+              };
+              return std::max(one(a),one(b));
+          }
+          int main(){
+              std::mt19937 gen(185021);
+              auto get=[&](){return static_cast<double>(gen())/4294967296.;};
+              double worst=0,over=0,improve=0;
+              int longer=0,cases=0;
+              std::size_t maxsize=0;
+              for(int i=0;i<5000;++i){
+                  Mode a{get(),.65+.35*get()},b{get(),.65+.35*get()};
+                  if(i%3==0)b.d=a.d;
+                  if(i%5==0)b.a=a.a;
+                  if(i%11==0)a.d=0;
+                  if(i%17==0)b.d=1;
+                  if(i%23==0)b=a;
+                  double v=(get()-.5)*40;
+                  Set h{{0,0}},onlyA=h,onlyB=h;
+                  for(int t=1;t<=10;++t){
+                      h=step(h,a,b);
+                      onlyA=step(onlyA,a,a);
+                      onlyB=step(onlyB,b,b);
+                      double x=support(h,v);
+                      double y=std::max(support(onlyA,v),support(onlyB,v));
+                      double u=static_cast<double>(brute(t,v,a,b));
+                      assert(std::isfinite(x)&&std::isfinite(u));
+                      assert(x+1.e-9>=y);
+                      worst=std::max(worst,std::abs(u-x));
+                      improve=std::max(improve,x-y);
+                      longer+=x>y+1.e-7;
+                      ++cases;
+                  }
+                  double s=0,w=v;
+                  h={{0,0}};
+                  for(int t=1;t<=60;++t){
+                      h=step(h,a,b);
+                      maxsize=std::max(maxsize,h.size());
+                      auto r=(gen()&1u)?a:b;
+                      w+=(2.*get()-1.)*r.a;
+                      s+=w;w*=r.d;
+                      over=std::max(over,s-support(h,v));
+                  }
+              }
+              assert(cases==50000&&longer>0&&worst<1e-9&&over<1e-9);
+              std::printf("support paths %d change %d distance %.6g max %.3g excess %.3g lines %zu\n",
+                  cases,longer,improve,worst,over,maxsize);
+          }
+          CPP
+          "$CXX" -std=c++17 -Wall -Wextra -Werror -O2 -ffp-contract=off "$RUNNER_TEMP/support.cpp" -o "$RUNNER_TEMP/support"
+          "$RUNNER_TEMP/support"
